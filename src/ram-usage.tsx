@@ -1,4 +1,4 @@
-import { MenuBarExtra } from "@raycast/api";
+import { Color, Icon, MenuBarExtra } from "@raycast/api";
 import { execSync } from "child_process";
 import { totalmem } from "os";
 
@@ -22,7 +22,23 @@ function makePercent() {
   return Math.round((totalUsedGB / totalMemGB) * 100);
 }
 
+const pressureColors: Record<number, Color> = {
+  1: Color.Green,
+  2: Color.Yellow,
+  4: Color.Red,
+};
+
+function getMemoryPressure() {
+  return parseInt(execSync("sysctl -n kern.memorystatus_vm_pressure_level", { encoding: "utf-8" }));
+}
+
+function getPressureColor() {
+  const pressure = getMemoryPressure();
+  return pressureColors[pressure] ?? Color.Purple;
+}
+
 export default function Command() {
   const percent = makePercent();
-  return <MenuBarExtra title={`${percent}%`} tooltip="RAM Usage" />;
+  const color = getPressureColor();
+  return <MenuBarExtra icon={{ source: Icon.Dot, tintColor: color }} title={`${percent}%`} tooltip="RAM Usage" />;
 }
