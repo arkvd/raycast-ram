@@ -1,4 +1,5 @@
-import { Color, Icon, MenuBarExtra } from "@raycast/api";
+import { MenuBarExtra } from "@raycast/api";
+import { getProgressIcon } from "@raycast/utils";
 import { execSync } from "child_process";
 import { totalmem } from "os";
 
@@ -6,7 +7,7 @@ const namesArr = ["Pages wired down", "Anonymous pages", "Pages purgeable", "Pag
 
 function findPages(names: string[]) {
   const output = execSync("vm_stat", { encoding: "utf-8" });
-  const outputArr: string[] = output.split("\n");
+  const outputArr = output.split("\n");
   const nums = names.map((name) => outputArr.find((item) => item.startsWith(name))?.split(":")[1]);
   return nums.map((num) => parseInt(num ?? "0"));
 }
@@ -19,13 +20,13 @@ function usedGB() {
 function makePercent() {
   const totalUsedGB = usedGB();
   const totalMemGB = totalmem() / Math.pow(2, 30);
-  return Math.round((totalUsedGB / totalMemGB) * 100);
+  return Math.floor((totalUsedGB / totalMemGB) * 100) / 100;
 }
 
-const pressureColors: Record<number, Color> = {
-  1: Color.Green,
-  2: Color.Yellow,
-  4: Color.Red,
+const pressureColors: Record<number, string> = {
+  1: "#34C759",
+  2: "#FFCC00",
+  4: "#FF3B30",
 };
 
 function getMemoryPressure() {
@@ -34,11 +35,11 @@ function getMemoryPressure() {
 
 function getPressureColor() {
   const pressure = getMemoryPressure();
-  return pressureColors[pressure] ?? Color.Purple;
+  return pressureColors[pressure] ?? "#AF52DE";
 }
 
 export default function Command() {
   const percent = makePercent();
   const color = getPressureColor();
-  return <MenuBarExtra icon={{ source: Icon.Dot, tintColor: color }} title={`${percent}%`} tooltip="RAM Usage" />;
+  return <MenuBarExtra icon={getProgressIcon(percent, color)} tooltip="RAM Usage" />;
 }
