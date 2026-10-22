@@ -41,7 +41,7 @@ function getPressureColor() {
 }
 
 // Display processes that are over 50000kb
-function findProcesses() {
+function getProcesses() {
   const output = execSync("ps -axm -o rss,comm", { encoding: "utf-8" });
   const outputArr = output.split("\n");
   const [, ...allProcesses] = outputArr;
@@ -57,32 +57,38 @@ function findProcesses() {
       path: rest,
     };
   });
-  return splitEachProcesses;
+  return splitEachProcesses.filter((proc) => proc.kb > 15000);
 }
 
-// Grouping
-function getAppPath() {
-  const allProcesses = findProcesses();
-  const processIneed = allProcesses
-    .filter((proc) => proc.kb > 15000)
-    .map((proc) => {
-      const pattern = /\/([^/]+)\.app(?:\/|$)/;
-      const matches = proc.path.match(pattern)?.at(1) ?? proc.path.split("/").pop();
-      return matches;
-    });
-
-  const countProcesses = new Map<string, number>();
-  for (const proc of processIneed) {
-    countProcesses.set(proc ?? "Unavailable", (countProcesses.get(proc ?? "Unavailable") ?? 0) + 1);
-  }
-  return countProcesses;
+function getAppName(path: string | undefined) {
+  const pattern = /\/([^/]+)\.app(?:\/|$)/;
+  const matches = path?.match(pattern)?.at(1) ?? path?.split("/").pop();
+  return matches;
 }
-console.log(getAppPath());
+
+type Items = {
+  kb: number;
+  name: string | undefined;
+  path: string;
+};
+
+function groupByApp(list: Items[]) {
+  const apps = new Map<string, Array<Items>>();
+  list.forEach((item) => {
+    const appName = getAppName(item.path) ?? "undefined";
+    if (!apps.get(appName)) apps.set(appName, []);
+    apps.get(appName)?.push(item);
+  });
+  return apps;
+}
+const allOfThem = getProcesses();
+console.log(groupByApp(allOfThem));
 
 export default function Command() {
   const fraction = calculateFraction();
   const color = getPressureColor();
-  const processes = findProcesses();
+  const processes = getProcesses();
+
   return (
     <MenuBarExtra icon={getProgressIcon(fraction, color)} tooltip={`${Math.round(fraction * 100)}%`}>
       <MenuBarExtra.Item title={`RAM Usage: ${Math.round(fraction * 100)}%`} />
@@ -90,7 +96,8 @@ export default function Command() {
         return (
           <MenuBarExtra.Item
             key={index}
-            title={proc.name ?? "Something went wrong"}
+            // title={proc.name ?? "Something went wrong"}
+            title={getAppName(proc.path) ?? "Something went wrong"}
             subtitle={`${Math.round(proc.kb / 1024)}MB`}
             onAction={async () => {
               await Clipboard.copy(proc.name ?? "Something went wrong");
