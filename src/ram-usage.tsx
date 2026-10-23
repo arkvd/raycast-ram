@@ -5,20 +5,33 @@ import { totalmem } from "os";
 
 // Memory usage calculation based on vm_stat output
 const namesArr = ["Pages wired down", "Anonymous pages", "Pages purgeable", "Pages occupied by compressor"];
+const getVMStats = execSync("vm_stat", { encoding: "utf-8" });
+const MIN_APP_KB = 10 * 1024;
+
+function getStats() {
+  return getVMStats.split("\n");
+}
 
 function findPages(names: string[]) {
-  const output = execSync("vm_stat", { encoding: "utf-8" });
-  const outputArr = output.split("\n");
+  const outputArr = getStats();
   const nums = names.map((name) => outputArr.find((item) => item.startsWith(name))?.split(":")[1]);
   return nums.map((num) => parseInt(num ?? "0"));
 }
 
-function usedGB() {
-  const [wired, anonymous, purgeable, compressor] = findPages(namesArr);
-  return ((anonymous - purgeable + wired + compressor) * 16) / Math.pow(2, 20);
+function getPageByte() {
+  const pages = getStats();
+  const pageName = pages[0];
+  const pageNumber: string | undefined = pageName?.match(/\d+/)?.at(0);
+  return parseInt(pageNumber ?? "0");
 }
 
-function makePercent() {
+function usedGB() {
+  const [wired, anonymous, purgeable, compressor] = findPages(namesArr);
+  const pageByte = getPageByte();
+  return ((anonymous - purgeable + wired + compressor) * pageByte) / Math.pow(2, 30);
+}
+
+function calculateFraction() {
   const totalUsedGB = usedGB();
   const totalMemGB = totalmem() / Math.pow(2, 30);
   return Math.floor((totalUsedGB / totalMemGB) * 100) / 100;
@@ -40,12 +53,10 @@ function getPressureColor() {
   return pressureColors[pressure] ?? "#AF52DE";
 }
 
-// Display processes that are over 50mb
-function findProcesses() {
+function getProcesses() {
   const output = execSync("ps -axm -o rss,comm", { encoding: "utf-8" });
   const outputArr = output.split("\n");
   const [, ...allProcesses] = outputArr;
-
   const splitEachProcesses = allProcesses.map((proc) => {
     const trimmed = proc.trim();
     const space = trimmed.indexOf(" ");
@@ -55,29 +66,72 @@ function findProcesses() {
     return {
       kb: kilobyte,
       name: processName,
+      path: rest,
     };
   });
-  const topProcesses = splitEachProcesses.filter((proc) => proc.kb > 50000);
+  return splitEachProcesses;
+}
 
-  return topProcesses;
+function getAppName(path: string | undefined) {
+  const pattern = /\/([^/]+)\.app(?:\/|$)/;
+  const matches = path?.match(pattern)?.at(1) ?? path?.split("/").pop();
+  return matches;
+}
+
+type Items = {
+  kb: number;
+  name: string | undefined;
+  path: string;
+};
+
+function groupByApp(list: Items[]) {
+  const apps = new Map<string, Array<Items>>();
+  list.forEach((item) => {
+    const appName = getAppName(item.path) ?? "undefined";
+    if (!apps.get(appName)) apps.set(appName, []);
+    apps.get(appName)?.push(item);
+  });
+  return apps;
+}
+
+type AppGroup = {
+  name: string;
+  totalKB: number;
+  processes: Items[];
+};
+
+function getTotalByApp(list: Map<string, Array<Items>>) {
+  const box: AppGroup[] = [];
+  for (const [key, value] of list.entries()) {
+    const totalKB = value.map((item) => item.kb).reduce((acc, curr) => acc + curr, 0);
+    if (totalKB > MIN_APP_KB) {
+      box.push({ name: key, totalKB: totalKB, processes: value });
+    }
+  }
+  return box;
+}
+
+function sortByAppKB(apps: AppGroup[]) {
+  return apps.sort((a, b) => b.totalKB - a.totalKB);
 }
 
 export default function Command() {
-  const percent = makePercent();
+  const fraction = calculateFraction();
   const color = getPressureColor();
-  const processes = findProcesses();
+  const processes = getProcesses();
+  const appGroup = groupByApp(processes);
+  const appTotal = getTotalByApp(appGroup);
+  const sortedApps = sortByAppKB(appTotal);
   return (
-    <MenuBarExtra icon={getProgressIcon(percent, color)} tooltip="RAM Usage">
-      <MenuBarExtra.Item title={`RAM Usage: ${Math.round(percent * 100)}%`} />
-      <MenuBarExtra.Separator />
-      {processes.map((proc, index) => {
+    <MenuBarExtra icon={getProgressIcon(fraction, color)} tooltip={`${Math.round(fraction * 100)}%`}>
+      <MenuBarExtra.Item title={`RAM Usage: ${Math.round(fraction * 100)}%`} />
+      {sortedApps.map((app, index) => {
         return (
-          <MenuBarExtra.Item
-            key={index}
-            title={proc.name ?? "Hi"}
-            subtitle={`${Math.round(proc.kb / 1024)}MB`}
-            onAction={() => {}}
-          />
+          <MenuBarExtra.Submenu title={`${app.name} - ${Math.round(app.totalKB / 1024)}MB`} key={index}>
+            {app.processes.map((a, index) => {
+              return <MenuBarExtra.Item title={`${a.name} - ${Math.round(a.kb / 1024)}MB`} key={index} />;
+            })}
+          </MenuBarExtra.Submenu>
         );
       })}
     </MenuBarExtra>
