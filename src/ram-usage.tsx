@@ -1,38 +1,33 @@
-import { MenuBarExtra } from "@raycast/api";
+import { MenuBarExtra, open } from "@raycast/api";
 import { getProgressIcon } from "@raycast/utils";
 import { execSync } from "child_process";
 import { totalmem } from "os";
 
-// Memory usage calculation based on vm_stat output
-const namesArr = ["Pages wired down", "Anonymous pages", "Pages purgeable", "Pages occupied by compressor"];
-const getVMStats = execSync("vm_stat", { encoding: "utf-8" });
-const MIN_APP_KB = 10 * 1024;
-
 function getStats() {
+  const getVMStats = execSync("vm_stat", { encoding: "utf-8" });
   return getVMStats.split("\n");
 }
 
-function findPages(names: string[]) {
-  const outputArr = getStats();
-  const nums = names.map((name) => outputArr.find((item) => item.startsWith(name))?.split(":")[1]);
+function findPages(names: string[], stats: string[]) {
+  const nums = names.map((name) => stats.find((item) => item.startsWith(name))?.split(":")[1]);
   return nums.map((num) => parseInt(num ?? "0"));
 }
 
-function getPageByte() {
-  const pages = getStats();
-  const pageName = pages[0];
+function getPageByte(stats: string[]) {
+  const pageName = stats[0];
   const pageNumber: string | undefined = pageName?.match(/\d+/)?.at(0);
   return parseInt(pageNumber ?? "0");
 }
 
-function usedGB() {
-  const [wired, anonymous, purgeable, compressor] = findPages(namesArr);
-  const pageByte = getPageByte();
+function usedGB(stats: string[]) {
+  const namesArr = ["Pages wired down", "Anonymous pages", "Pages purgeable", "Pages occupied by compressor"];
+  const [wired, anonymous, purgeable, compressor] = findPages(namesArr, stats);
+  const pageByte = getPageByte(stats);
   return ((anonymous - purgeable + wired + compressor) * pageByte) / Math.pow(2, 30);
 }
 
-function calculateFraction() {
-  const totalUsedGB = usedGB();
+function calculateFraction(stats: string[]) {
+  const totalUsedGB = usedGB(stats);
   const totalMemGB = totalmem() / Math.pow(2, 30);
   return Math.floor((totalUsedGB / totalMemGB) * 100) / 100;
 }
@@ -72,26 +67,32 @@ function getProcesses() {
   return splitEachProcesses;
 }
 
-function getAppName(path: string | undefined) {
-  const pattern = /\/([^/]+)\.app(?:\/|$)/;
-  const matches = path?.match(pattern)?.at(1) ?? path?.split("/").pop();
-  return matches;
-}
-
 type Items = {
   kb: number;
   name: string | undefined;
   path: string;
 };
 
-function groupByApp(list: Items[]) {
+function groupProcesses(list: Items[]) {
   const apps = new Map<string, Array<Items>>();
+  const systemApps = new Map<string, Array<Items>>();
+  const pattern = /\/([^/]+)\.app(?:\/|$)/;
+
   list.forEach((item) => {
-    const appName = getAppName(item.path) ?? "undefined";
-    if (!apps.get(appName)) apps.set(appName, []);
-    apps.get(appName)?.push(item);
+    const matches = item.path?.match(pattern)?.at(1) ?? item.path?.match(pattern);
+    let appName;
+
+    if (matches == null) {
+      appName = item.path?.split("/").pop();
+      if (!systemApps.get(appName ?? "undefined")) systemApps.set(appName ?? "undefined", []);
+      systemApps.get(appName ?? "undefined")?.push(item);
+    } else {
+      appName = item.path?.match(pattern)?.at(1);
+      if (!apps.get(appName ?? "undefined")) apps.set(appName ?? "undefined", []);
+      apps.get(appName ?? "undefined")?.push(item);
+    }
   });
-  return apps;
+  return { apps, systemApps };
 }
 
 type AppGroup = {
@@ -100,7 +101,7 @@ type AppGroup = {
   processes: Items[];
 };
 
-function getTotalByApp(list: Map<string, Array<Items>>) {
+function getTotalByGroup(list: Map<string, Array<Items>>, MIN_APP_KB: number) {
   const box: AppGroup[] = [];
   for (const [key, value] of list.entries()) {
     const totalKB = value.map((item) => item.kb).reduce((acc, curr) => acc + curr, 0);
@@ -115,25 +116,74 @@ function sortByAppKB(apps: AppGroup[]) {
   return apps.sort((a, b) => b.totalKB - a.totalKB);
 }
 
+function formatKB(kb: number) {
+  const MB = kb / 1024;
+  if (MB >= 1024) return `${(MB / 1024).toFixed(1)}GB`;
+  else return `${Math.round(MB)}MB`;
+}
+
+function getTotals(totals: AppGroup[]) {
+  return totals.map((app) => app.totalKB).reduce((acc, curr) => acc + curr, 0);
+}
+
 export default function Command() {
-  const fraction = calculateFraction();
+  const MIN_APP_KB = 10 * 1024;
+  const vmStatData = getStats();
+  const fraction = calculateFraction(vmStatData);
   const color = getPressureColor();
   const processes = getProcesses();
-  const appGroup = groupByApp(processes);
-  const appTotal = getTotalByApp(appGroup);
-  const sortedApps = sortByAppKB(appTotal);
+  const { apps, systemApps } = groupProcesses(processes);
+  const appsTotal = getTotalByGroup(apps, MIN_APP_KB);
+  const systemAppsTotal = getTotalByGroup(systemApps, 0);
+  const sortedApps = sortByAppKB(appsTotal);
+  const sortedSystemApps = sortByAppKB(systemAppsTotal);
+  const TOP_APPS = 10;
+  const topApps = sortedApps.slice(0, TOP_APPS);
+  const otherApps = sortedApps.slice(TOP_APPS);
+  const otherAppsTotals = getTotals(otherApps);
+  const systemTotals = getTotals(sortedSystemApps);
   return (
     <MenuBarExtra icon={getProgressIcon(fraction, color)} tooltip={`${Math.round(fraction * 100)}%`}>
       <MenuBarExtra.Item title={`RAM Usage: ${Math.round(fraction * 100)}%`} />
-      {sortedApps.map((app, index) => {
-        return (
-          <MenuBarExtra.Submenu title={`${app.name} - ${Math.round(app.totalKB / 1024)}MB`} key={index}>
-            {app.processes.map((a, index) => {
-              return <MenuBarExtra.Item title={`${a.name} - ${Math.round(a.kb / 1024)}MB`} key={index} />;
+      <MenuBarExtra.Section title={`Top Apps`}>
+        {topApps.map((app, index) => {
+          return (
+            <MenuBarExtra.Submenu title={`${app.name}: ${formatKB(app.totalKB)}`} key={index}>
+              {app.processes.map((a, index) => {
+                return <MenuBarExtra.Item title={`${a.name}: ${formatKB(a.kb)}`} key={index} />;
+              })}
+            </MenuBarExtra.Submenu>
+          );
+        })}
+        {otherApps.length <= 0 ? (
+          <MenuBarExtra.Submenu title="Other: Nothing here" />
+        ) : (
+          <MenuBarExtra.Submenu title={`Other: ${formatKB(otherAppsTotals)}`}>
+            {otherApps.map((app, index) => {
+              return (
+                <MenuBarExtra.Submenu title={`${app.name}: ${formatKB(app.totalKB)}`} key={index}>
+                  {app.processes.map((a, index) => {
+                    return <MenuBarExtra.Item title={`${a.name}: ${formatKB(a.kb)}`} key={index} />;
+                  })}
+                </MenuBarExtra.Submenu>
+              );
             })}
           </MenuBarExtra.Submenu>
-        );
-      })}
+        )}
+      </MenuBarExtra.Section>
+      <MenuBarExtra.Section>
+        <MenuBarExtra.Submenu title={`System: ${formatKB(systemTotals)}`}>
+          {sortedSystemApps.map((system, index) => {
+            return <MenuBarExtra.Item title={`${system.name}: ${formatKB(system.totalKB)}`} key={index} />;
+          })}
+        </MenuBarExtra.Submenu>
+      </MenuBarExtra.Section>
+      <MenuBarExtra.Section>
+        <MenuBarExtra.Item
+          title="Open Activity Monitor"
+          onAction={() => open("/System/Applications/Utilities/Activity Monitor.app")}
+        />
+      </MenuBarExtra.Section>
     </MenuBarExtra>
   );
 }

@@ -17,7 +17,6 @@
     {
       "name": "ram-usage",
       "title": "RAM Usage",
-      "subtitle": "",
       "description": "Shows my RAM usage in the menu bar",
       "mode": "menu-bar",
       "interval": "10s"
