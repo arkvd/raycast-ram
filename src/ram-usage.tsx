@@ -1,4 +1,4 @@
-import { MenuBarExtra } from "@raycast/api";
+import { MenuBarExtra, open } from "@raycast/api";
 import { getProgressIcon } from "@raycast/utils";
 import { execSync } from "child_process";
 import { totalmem } from "os";
@@ -72,26 +72,32 @@ function getProcesses() {
   return splitEachProcesses;
 }
 
-function getAppName(path: string | undefined) {
-  const pattern = /\/([^/]+)\.app(?:\/|$)/;
-  const matches = path?.match(pattern)?.at(1) ?? path?.split("/").pop();
-  return matches;
-}
-
 type Items = {
   kb: number;
   name: string | undefined;
   path: string;
 };
 
-function groupByApp(list: Items[]) {
+function groupProcesses(list: Items[]) {
   const apps = new Map<string, Array<Items>>();
+  const systemApps = new Map<string, Array<Items>>();
+  const pattern = /\/([^/]+)\.app(?:\/|$)/;
+
   list.forEach((item) => {
-    const appName = getAppName(item.path) ?? "undefined";
-    if (!apps.get(appName)) apps.set(appName, []);
-    apps.get(appName)?.push(item);
+    const matches = item.path?.match(pattern)?.at(1) ?? item.path?.match(pattern);
+    let appName;
+
+    if (matches == null) {
+      appName = item.path?.split("/").pop();
+      if (!systemApps.get(appName ?? "undefined")) systemApps.set(appName ?? "undefined", []);
+      systemApps.get(appName ?? "undefined")?.push(item);
+    } else {
+      appName = item.path?.match(pattern)?.at(1);
+      if (!apps.get(appName ?? "undefined")) apps.set(appName ?? "undefined", []);
+      apps.get(appName ?? "undefined")?.push(item);
+    }
   });
-  return apps;
+  return { apps, systemApps };
 }
 
 type AppGroup = {
@@ -100,7 +106,7 @@ type AppGroup = {
   processes: Items[];
 };
 
-function getTotalByApp(list: Map<string, Array<Items>>) {
+function getTotalByGroup(list: Map<string, Array<Items>>) {
   const box: AppGroup[] = [];
   for (const [key, value] of list.entries()) {
     const totalKB = value.map((item) => item.kb).reduce((acc, curr) => acc + curr, 0);
@@ -115,25 +121,49 @@ function sortByAppKB(apps: AppGroup[]) {
   return apps.sort((a, b) => b.totalKB - a.totalKB);
 }
 
+function dictateKB(kb: number) {
+  const MB = kb / 1024;
+  if (MB > 1000) return `${(MB / 1024).toFixed(1)}GB`;
+  else return `${Math.round(MB)}MB`;
+}
+
 export default function Command() {
   const fraction = calculateFraction();
   const color = getPressureColor();
   const processes = getProcesses();
-  const appGroup = groupByApp(processes);
-  const appTotal = getTotalByApp(appGroup);
-  const sortedApps = sortByAppKB(appTotal);
+  const { apps, systemApps } = groupProcesses(processes);
+  const appsTotal = getTotalByGroup(apps);
+  const systemAppsTotal = getTotalByGroup(systemApps);
+  const sortedApps = sortByAppKB(appsTotal);
+  const sortedSystemApps = sortByAppKB(systemAppsTotal);
+  const topEightApps = sortedApps.slice(0, 8);
   return (
     <MenuBarExtra icon={getProgressIcon(fraction, color)} tooltip={`${Math.round(fraction * 100)}%`}>
       <MenuBarExtra.Item title={`RAM Usage: ${Math.round(fraction * 100)}%`} />
-      {sortedApps.map((app, index) => {
-        return (
-          <MenuBarExtra.Submenu title={`${app.name} - ${Math.round(app.totalKB / 1024)}MB`} key={index}>
-            {app.processes.map((a, index) => {
-              return <MenuBarExtra.Item title={`${a.name} - ${Math.round(a.kb / 1024)}MB`} key={index} />;
-            })}
-          </MenuBarExtra.Submenu>
-        );
-      })}
+      <MenuBarExtra.Section title={`Top Apps`}>
+        {topEightApps.map((app, index) => {
+          return (
+            <MenuBarExtra.Submenu title={`${app.name} - ${dictateKB(app.totalKB)}`} key={index}>
+              {app.processes.map((a, index) => {
+                return <MenuBarExtra.Item title={`${a.name} - ${dictateKB(a.kb)}`} key={index} />;
+              })}
+            </MenuBarExtra.Submenu>
+          );
+        })}
+      </MenuBarExtra.Section>
+      <MenuBarExtra.Section>
+        <MenuBarExtra.Submenu title="System" key={`key`}>
+          {sortedSystemApps.map((system, index) => {
+            return <MenuBarExtra.Item title={`${system.name} - ${dictateKB(system.totalKB)}`} key={index} />;
+          })}
+        </MenuBarExtra.Submenu>
+      </MenuBarExtra.Section>
+      <MenuBarExtra.Section>
+        <MenuBarExtra.Item
+          title="Open Activity Monitor"
+          onAction={() => open("/System/Applications/Utilities/Activity Monitor.app")}
+        />
+      </MenuBarExtra.Section>
     </MenuBarExtra>
   );
 }
